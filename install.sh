@@ -1330,6 +1330,26 @@ configure_containers() {
     echo -e "${BOLD}${CYAN}--------------------------------------------${NC}"
     echo ""
 
+    # A reinstall must never silently rewrite explicit container settings in an
+    # existing configuration. Automated (non-interactive) reinstalls on hosts
+    # with no container runtime previously flipped an existing
+    # "CONTAINER_MODE = 1" (for example a hypervisor whose guests rely on the
+    # managed forward chain) down to "0", and the next apply made the forward
+    # chain drop all routed traffic. Detection-driven defaults still apply to
+    # new configurations and to legacy configurations that do not carry the
+    # keys yet.
+    local preserve=0
+    if [[ "${CONF_IS_NEW:-0}" -eq 0 ]] && \
+       grep -Eq '^CONTAINER_MODE[[:space:]]*=' "$conf" && \
+       grep -Eq '^CONTAINER_POLICY[[:space:]]*=' "$conf"; then
+        preserve=1
+        local kept_mode kept_policy
+        kept_mode=$(grep -E '^CONTAINER_MODE[[:space:]]*=' "$conf" | head -1 | sed -E 's/^[^=]*=[[:space:]]*//')
+        kept_policy=$(grep -E '^CONTAINER_POLICY[[:space:]]*=' "$conf" | head -1 | sed -E 's/^[^=]*=[[:space:]]*//')
+        ok "Container mode: kept as configured (CONTAINER_MODE = ${kept_mode:-0})."
+        ok "Published container port policy: kept as configured (CONTAINER_POLICY = ${kept_policy:-open})."
+    fi
+
     local container_mode=0
     if [[ -n "$CONTAINER_RUNTIMES" ]]; then
         ok "Container runtime(s) detected: ${BOLD}${CONTAINER_RUNTIMES}${NC}"
@@ -1355,33 +1375,40 @@ configure_containers() {
     fi
 
     if [[ "$container_mode" -eq 0 ]]; then
+        if [[ "$preserve" -eq 1 ]]; then
+            return 0
+        fi
         set_conf_value "CONTAINER_MODE" "0"
         ok "Container mode: disabled (forward chain drops all traffic)."
         return 0
     fi
 
     # Ensure the [containers] section exists (older configs may lack it)
-    if ! grep -q '^\[containers\]' "$conf"; then
-        printf '\n[containers]\nCONTAINER_MODE = 0\nCONTAINER_POLICY = open\n' >> "$conf"
+    if [[ "$preserve" -eq 0 ]]; then
+        if ! grep -q '^\[containers\]' "$conf"; then
+            printf '\n[containers]\nCONTAINER_MODE = 0\nCONTAINER_POLICY = open\n' >> "$conf"
+        fi
+        set_conf_value "CONTAINER_MODE" "1"
+        ok "Container mode: enabled (CONTAINER_MODE = 1)."
     fi
-    set_conf_value "CONTAINER_MODE" "1"
-    ok "Container mode: enabled (CONTAINER_MODE = 1)."
 
     # Published port policy
-    local policy="open"
-    if [[ -t 0 ]]; then
-        local answer=""
-        echo ""
-        info "CONTAINER_POLICY controls who can reach published container ports:"
-        info "  open     — any source (Docker's default behavior)"
-        info "  filtered — only IPs in the fwsec allow list"
-        read -r -p "$(echo -e "  ${BOLD}Restrict published container ports to the allow list?${NC} [y/N]: ")" answer || answer=""
-        if [[ "${answer,,}" == "y" || "${answer,,}" == "yes" ]]; then
-            policy="filtered"
+    if [[ "$preserve" -eq 0 ]]; then
+        local policy="open"
+        if [[ -t 0 ]]; then
+            local answer=""
+            echo ""
+            info "CONTAINER_POLICY controls who can reach published container ports:"
+            info "  open     — any source (Docker's default behavior)"
+            info "  filtered — only IPs in the fwsec allow list"
+            read -r -p "$(echo -e "  ${BOLD}Restrict published container ports to the allow list?${NC} [y/N]: ")" answer || answer=""
+            if [[ "${answer,,}" == "y" || "${answer,,}" == "yes" ]]; then
+                policy="filtered"
+            fi
         fi
+        set_conf_value "CONTAINER_POLICY" "$policy"
+        ok "Published container port policy: ${policy}."
     fi
-    set_conf_value "CONTAINER_POLICY" "$policy"
-    ok "Published container port policy: ${policy}."
 
     # Exempt container networks from automatic bans (internal traffic must
     # never be banned — a busy internal proxy is a classic false positive)
