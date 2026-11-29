@@ -247,6 +247,59 @@ bootstrap_source
                               require_crowdsec=True)
         self.assertEqual(required["state"], "FAILED")
 
+    def test_reinstall_preserves_explicit_container_settings(self):
+        # Regression: an automated (non-interactive) reinstall with no detected
+        # container runtime used to flip an existing "CONTAINER_MODE = 1" down
+        # to "0" (and a "CONTAINER_POLICY = filtered" back to "open"); the next
+        # apply then dropped all routed forward traffic on such hosts.
+        conf = self.root / "fwsec.conf"
+        conf.write_text("[firewall]\nENABLED = 1\n"
+                        "[containers]\nCONTAINER_MODE = 1\nCONTAINER_POLICY = filtered\n")
+        result = self.shell('''
+CONFIG_DIR="$TEST_DIR"; CONF_IS_NEW=0
+configure_containers
+''')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("CONTAINER_MODE = 1", conf.read_text())
+        self.assertIn("CONTAINER_POLICY = filtered", conf.read_text())
+        self.assertIn("kept as configured", result.stdout)
+
+    def test_reinstall_preserves_container_settings_with_runtime_detected(self):
+        conf = self.root / "fwsec.conf"
+        conf.write_text("[containers]\nCONTAINER_MODE = 0\nCONTAINER_POLICY = filtered\n")
+        result = self.shell('''
+CONFIG_DIR="$TEST_DIR"; CONF_IS_NEW=0
+podman() { :; }
+configure_containers
+''')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("CONTAINER_MODE = 0", conf.read_text())
+        self.assertIn("CONTAINER_POLICY = filtered", conf.read_text())
+
+    def test_legacy_config_without_container_keys_uses_detection(self):
+        # Configs predating the container keys keep the detection-driven
+        # behavior (and the no-key no-op): nothing is added for the disable
+        # path, mirroring the historical contract.
+        conf = self.root / "fwsec.conf"
+        conf.write_text("[firewall]\nENABLED = 1\n")
+        result = self.shell('''
+CONFIG_DIR="$TEST_DIR"; CONF_IS_NEW=0
+configure_containers
+''')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("CONTAINER_MODE", conf.read_text())
+
+    def test_fresh_config_container_detection_unchanged(self):
+        conf = self.root / "fwsec.conf"
+        conf.write_text("[firewall]\nENABLED = 1\n")
+        result = self.shell('''
+CONFIG_DIR="$TEST_DIR"; CONF_IS_NEW=1
+configure_containers
+''')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # New configs keep the historical detection-driven disable no-op.
+        self.assertNotIn("CONTAINER_MODE", conf.read_text())
+
 
 if __name__ == "__main__":
     unittest.main()
